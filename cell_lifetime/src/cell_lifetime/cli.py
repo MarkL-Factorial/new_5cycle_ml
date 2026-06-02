@@ -1,4 +1,4 @@
-"""CLI entry point: `cell-lifetime run|production|predict`.
+"""CLI entry point: `cell-lifetime run|production|predict|refresh-inference`.
 
 Subcommands:
   - `run`         — single experiment with 80/20 stratified holdout (research surface)
@@ -7,6 +7,12 @@ Subcommands:
   - `predict`     — load persisted ensemble from a prior production run dir and
                     score every cell in the input feature parquets (defaults to the
                     same parquets the run used). No retraining.
+  - `refresh-inference` — cron-callable daily orchestrator. Re-resolves
+                    `cell_features.parquet` from `ml_label_preprocess`'s `_latest`
+                    bundle, runs predict on the persisted ensemble, atomically
+                    swaps `results/inference/latest`, and appends to
+                    `refresh_inference_runs.jsonl`. Idempotent — early-exits when
+                    inputs haven't changed since the last run.
 """
 
 from __future__ import annotations
@@ -137,13 +143,8 @@ def _run(args: argparse.Namespace) -> int:
     from cell_lifetime.pipelines.validation import run_validation
     run_validation(config, out_dir=out_dir)
 
-    latest_link = out_root / "runs" / config["task"] / config["slug"]
-    if latest_link.is_symlink() or latest_link.exists():
-        try:
-            latest_link.unlink()
-        except OSError:
-            pass
-    latest_link.symlink_to(out_dir.name)
+    from cell_lifetime.utils import swap_symlink
+    swap_symlink(out_root / "runs" / config["task"] / config["slug"], out_dir.name)
     return 0
 
 
@@ -215,13 +216,8 @@ def _production(args: argparse.Namespace) -> int:
     )
 
     # Update / create `latest` symlink pointing to the new run.
-    latest = out_root / "latest"
-    if latest.is_symlink() or latest.exists():
-        try:
-            latest.unlink()
-        except OSError:
-            pass
-    latest.symlink_to(out_dir.name)
+    from cell_lifetime.utils import swap_symlink
+    swap_symlink(out_root / "latest", out_dir.name)
     print(json.dumps({"out_dir": str(out_dir), "summary": summary}, indent=2,
                      default=str))
     return 0
@@ -266,6 +262,44 @@ def _predict(args: argparse.Namespace) -> int:
     return 0
 
 
+def _build_refresh_inference_parser(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--run-dir", default=None,
+        help="path to a production run dir containing models_<ts>/ "
+             "(default: cell_lifetime/results/run/latest)",
+    )
+    p.add_argument(
+        "--output-dir", default=None,
+        help="where to write predict_<ts>.csv and the `latest` symlink "
+             "(default: cell_lifetime/results/inference)",
+    )
+    p.add_argument("--db-version", default="A2.2",
+                   help="for resolving the _latest cell_features.parquet bundle")
+    p.add_argument("--baseline-cycle", type=int, default=1, choices=[1, 2, 3, 4],
+                   help="for resolving the _latest cell_features.parquet bundle")
+    p.add_argument("--force", action="store_true",
+                   help="skip the freshness gate and re-score regardless")
+    p.add_argument("--dry-run", action="store_true",
+                   help="log what would happen, write nothing")
+
+
+def _refresh_inference(args: argparse.Namespace) -> int:
+    sys.stdout.reconfigure(line_buffering=True)
+    sys.stderr.reconfigure(line_buffering=True)
+    from cell_lifetime.pipelines.refresh_inference import run_refresh_inference
+
+    summary = run_refresh_inference(
+        run_dir=Path(args.run_dir) if args.run_dir else None,
+        output_dir=Path(args.output_dir) if args.output_dir else None,
+        db_version=args.db_version,
+        baseline_cycle=args.baseline_cycle,
+        force=args.force,
+        dry_run=args.dry_run,
+    )
+    print(json.dumps(summary, indent=2, default=str))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="cell-lifetime")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -281,6 +315,12 @@ def main(argv: list[str] | None = None) -> int:
         help="score new cells with the persisted ensemble from a prior run",
     )
     _build_predict_parser(predict_p)
+    refresh_p = sub.add_parser(
+        "refresh-inference",
+        help="cron-friendly daily refresh: re-score cells using the latest "
+             "features parquet, swap results/inference/latest symlink",
+    )
+    _build_refresh_inference_parser(refresh_p)
 
     args = ap.parse_args(argv)
     if args.cmd == "run":
@@ -289,6 +329,8 @@ def main(argv: list[str] | None = None) -> int:
         return _production(args)
     if args.cmd == "predict":
         return _predict(args)
+    if args.cmd == "refresh-inference":
+        return _refresh_inference(args)
     raise SystemExit(f"[error] unknown subcommand {args.cmd!r}")
 
 

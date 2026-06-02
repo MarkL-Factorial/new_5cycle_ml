@@ -11,10 +11,13 @@ features parquet (e.g. with newly-arrived cells appended).
 
 Output CSV schema is a subset of production's `predictions_*.csv`:
 `prob_pass_n{200,300,400}`, `pred_pass_n{200,300,400}`,
-`prob_pass_n{N}_std`, `rsf_median_cycle`, `rsf_median_cycle_std`. Columns
-that depend on labels (`true_pass_n*`, `in_training_set_n*`, `event`,
-`last_fade_cycle`, `time`) are not emitted — new cells are
-inference-only.
+`prob_pass_n{N}_std`, `rsf_median_cycle`, `rsf_median_cycle_std`,
+plus a 0/1 `imputed_v1_dop` flag (1 iff any v1 or dop column had to
+be NaN-filled at join time — the downstream app surfaces this as a
+"preliminary prediction" badge so users know which cells need a
+manual feature_candidates refresh). Columns that depend on labels
+(`true_pass_n*`, `in_training_set_n*`, `event`, `last_fade_cycle`,
+`time`) are not emitted — new cells are inference-only.
 """
 
 from __future__ import annotations
@@ -150,20 +153,26 @@ def run_predict(
     X = base_df[base_cols].copy()
     log.info(f"Loaded {len(X)} cells × {len(base_cols)} base columns")
 
+    n_total = len(cell_names)
+    mask_v1 = np.zeros(n_total, dtype=bool)
+    mask_dop = np.zeros(n_total, dtype=bool)
     if have_v1:
         v1_block = _load_block(dqdv_path, DQDV_V1_COLS)
-        X, miss_v1 = _join_block(X, cell_names, v1_block, DQDV_V1_COLS)
+        X, miss_v1, mask_v1 = _join_block(X, cell_names, v1_block, DQDV_V1_COLS)
         log.info(
             f"Joined dqdv_v1 ({len(DQDV_V1_COLS)} cols); "
-            f"cells missing from parquet: {miss_v1}/{len(X)}"
+            f"cells missing from parquet: {miss_v1}/{len(X)}; "
+            f"cells with any imputed v1 col: {int(mask_v1.sum())}/{len(X)}"
         )
     if have_dop:
         dop_block = _load_block(dop_path, DOP_COLS)
-        X, miss_dop = _join_block(X, cell_names, dop_block, DOP_COLS)
+        X, miss_dop, mask_dop = _join_block(X, cell_names, dop_block, DOP_COLS)
         log.info(
             f"Joined dop_peak_theta ({len(DOP_COLS)} cols); "
-            f"cells missing from parquet: {miss_dop}/{len(X)}"
+            f"cells missing from parquet: {miss_dop}/{len(X)}; "
+            f"cells with any imputed dop col: {int(mask_dop.sum())}/{len(X)}"
         )
+    imputed_v1_dop = (mask_v1 | mask_dop).astype(np.int8)
 
     if list(X.columns) != feature_columns:
         log.info(
@@ -172,8 +181,10 @@ def run_predict(
         X = X[feature_columns]
     log.info(f"Final feature matrix: {X.shape}")
 
-    n_total = len(cell_names)
-    out_rows: dict[str, np.ndarray] = {"cell_name": cell_names}
+    out_rows: dict[str, np.ndarray] = {
+        "cell_name": cell_names,
+        "imputed_v1_dop": imputed_v1_dop,
+    }
     for N in horizons:
         member_probs: list[np.ndarray] = []
         for k in range(K):

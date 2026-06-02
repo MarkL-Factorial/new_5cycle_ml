@@ -117,27 +117,39 @@ def _load_dop() -> pd.DataFrame:
 def _join_block(
     X_base: pd.DataFrame, names: np.ndarray, block: pd.DataFrame,
     cols: list[str],
-) -> tuple[pd.DataFrame, int]:
+) -> tuple[pd.DataFrame, int, np.ndarray]:
     """Left-join `block[cols]` onto X_base by cell name; NaN-fill misses.
 
-    Returns (augmented_X, n_cells_missing_from_block). Existing model
-    imputers handle the NaNs downstream.
+    Returns (augmented_X, n_cells_missing_from_block, imputed_mask).
+    `imputed_mask` is a boolean array, one entry per cell in `names`,
+    True iff ANY of `cols` had to be NaN-filled for that cell (either
+    because the cell was absent from `block`, or because `block`
+    itself had a NaN). Downstream callers use this to flag cells whose
+    predictions relied on median-imputation rather than real features.
     """
     data: dict[str, list[float]] = {c: [] for c in cols}
+    imputed_per_cell: list[bool] = []
     missing = 0
     for n_ in names:
         if n_ in block.index:
+            any_nan = False
             for c in cols:
                 v = block.at[n_, c]
-                data[c].append(float(v) if not pd.isna(v) else float("nan"))
+                if pd.isna(v):
+                    data[c].append(float("nan"))
+                    any_nan = True
+                else:
+                    data[c].append(float(v))
+            imputed_per_cell.append(any_nan)
         else:
             missing += 1
             for c in cols:
                 data[c].append(float("nan"))
+            imputed_per_cell.append(True)
     out = X_base.copy()
     for c in cols:
         out[c] = data[c]
-    return out, missing
+    return out, missing, np.array(imputed_per_cell, dtype=bool)
 
 
 # ---------- Reproducibility snapshot ---------------------------------------
@@ -618,11 +630,11 @@ def run_production(
     feature_block_labels: list[str] = [feature_base]
     if with_extra_features:
         log.info(f"Joining dqdv_v1 ({len(DQDV_V1_COLS)} cols) from {DQDV_V1_PATH}")
-        X_cv_all, miss_v1 = _join_block(
+        X_cv_all, miss_v1, _ = _join_block(
             X_cv_all, cell_names, _load_dqdv(), DQDV_V1_COLS,
         )
         log.info(f"Joining dop_peak_theta ({len(DOP_COLS)} cols) from {DOP_PATH}")
-        X_cv_all, miss_dop = _join_block(
+        X_cv_all, miss_dop, _ = _join_block(
             X_cv_all, cell_names, _load_dop(), DOP_COLS,
         )
         nan_per_col = {
