@@ -98,3 +98,14 @@ Thumbs.db
 # Colleague data dumps — raw parquets etc. live under data/, not in repo.
 # ---------------------------------------------------------------------------
 colleague_annoation/*.parquet
+
+# --- Entra / notebook-data-API credentials & login handoff -------------------
+# Contains a REAL client secret (see formation_login_handoff/README.md).
+# Never commit. NOTE: plain `.env` rules do NOT match a file ending in `.env`.
+entra-credentials.env
+*-credentials.env
+formation_login_handoff/
+formation_login_handoff.zip
+msal-cache.json
+*msal-cache.json
+*.env
