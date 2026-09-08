@@ -109,3 +109,14 @@ formation_login_handoff.zip
 msal-cache.json
 *msal-cache.json
 *.env
+
+# Run outputs under a candidate's frozen reference copy of the scripts.
+# feature_candidates/{name}/scripts/ is a *reference copy* taken at
+# promotion time (see feature_candidates/README.md) -- the canonical run
+# location is investigations/{name}/. Runs executed there anyway (as on
+# 2026-09-02) import the investigation's modules via PYTHONPATH rather
+# than the frozen copy, so their provenance is misleading, and no
+# provenance.json merged_in entry ever points at this path. Keep the
+# strays out of history; a 195 KB solver-warning log got committed this
+# way on 2026-09-08 before being caught.
+ml_label_preprocess/feature_candidates/*/scripts/out/

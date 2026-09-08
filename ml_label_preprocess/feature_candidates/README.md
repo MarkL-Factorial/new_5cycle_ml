@@ -17,12 +17,47 @@ moment it's promoted, and future investigation edits don't affect it.
 
 | Name | Source investigation | Promoted at | Feature columns | Used by |
 |---|---|---|---|---|
-| [dqdv_v1](dqdv_v1/README.md) | `investigations/dqdv_features` | 2026-05-22 | 4 cols (peak-shape: peak V, c1→c5 shift, charge↔discharge hysteresis, cosine similarity) | _(none yet)_ |
-| [dqdv_v2](dqdv_v2/README.md) | `investigations/dqdv_features` | 2026-05-22 | 4 cols (Severson ΔQ(V) stats: var_log10, min, mean, skew) | _(none yet)_ |
-| [dop_peak_theta](dop_peak_theta/README.md) | `investigations/drt_dop_features` | 2026-05-22 | 6 cols (DOP peak θ at c1/c5 × chg/dis + 2 signed shifts) | _(none yet)_ |
+| [dqdv_v1](dqdv_v1/README.md) | `investigations/dqdv_features` | 2026-05-22 | 4 cols (peak-shape: peak V, c1→c5 shift, charge↔discharge hysteresis, cosine similarity) | **PRODUCTION** (`cell_lifetime/pipelines/production.py:67` `DQDV_V1_PATH`, so also the daily inference cron) + exp_o, exp_q, exp_r, exp_s, exp_u, exp_v |
+| [dqdv_v2](dqdv_v2/README.md) | `investigations/dqdv_features` | 2026-05-22 | 4 cols (Severson ΔQ(V) stats: var_log10, min, mean, skew) | exp_p, exp_q only — **judged down, see below** |
+| [dop_peak_theta](dop_peak_theta/README.md) | `investigations/drt_dop_features` | 2026-05-22 | 6 cols (DOP peak θ at c1/c5 × chg/dis + 2 signed shifts) | **PRODUCTION** (`production.py:81` `DOP_PATH`) + exp_s, exp_u, exp_v, exp_w |
+
+The "_(none yet)_" that stood in all three rows until 2026-09-04 was
+badly wrong, and wrong in the direction that matters: `dqdv_v1` and
+`dop_peak_theta` are not experimental side-branches, they supply **10 of
+the 13 features the production model scores every cell with**. Treat
+both as production inputs.
+
+**`dqdv_v2` disposition: rejected, retained.** exp_p found all six
+`delta_f1_v2_vs_v1` cells negative and exp_q's v1+v2 stack did not
+recover it. It is kept (not deleted) because exp_p / exp_q pin it and
+those runs must stay reproducible, and because the dqdv runner emits v1
+and v2 from a single pass, so it costs nothing to keep current. Do not
+add new consumers.
 
 When you promote a candidate, add a row here and link to its README:
-`[dqdv_v1](dqdv_v1/README.md)`.
+`[dqdv_v1](dqdv_v1/README.md)`. Keep the "Used by" column honest — a
+stale one here is what let a production input look optional.
+
+## Staleness: a refresh is not only about NEW cells
+
+Measured 2026-09-04 by re-extracting all 475 frozen `dqdv_v1` rows and
+diffing: **12 of 475 (2.5%) had changed**, all of them a
+previously-real value rather than a NaN filling in. Magnitudes are
+mostly small (`dqdv_peak_v_c5_dis` shifted by 0.012 V on average, max
+0.019 V) but not always — `0MC6-260323-R007`'s
+`dqdv_cosine_sim_c1c5_dis` moved from 0.786 to 0.999.
+
+The cause is not a non-deterministic fit. That was tested directly:
+the same cells extracted **twice on the same day agree bit-for-bit on
+every value**. What changes is the input — these are cells that were
+young when the sweep ran, so their regular cycle 5 window was still
+filling in, and the frozen row records a measurement of a partial
+cycle.
+
+Consequence for anyone planning a top-up: a candidate that is missing
+cells is *also* quietly holding stale values for the cells that were
+recent at extraction time. Prefer re-extracting cells whose
+`n_regular_cd` was near 5 at freeze time, and diff rather than assume.
 
 ## Folder layout (per candidate)
 

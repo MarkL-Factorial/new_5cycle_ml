@@ -69,7 +69,17 @@ Read [`provenance.json`](provenance.json) in your downstream experiment
 and log both the `source.snapshot` and any `merged_in` snapshots for
 reproducibility.
 
-No `cell_lifetime/experiments/exp_*` consumer exists for DOP yet.
+Consumers, as of 2026-09-04 (this line previously read "No
+`cell_lifetime/experiments/exp_*` consumer exists for DOP yet", which
+had stopped being true):
+
+- **Production.** `cell_lifetime/pipelines/production.py:81` pins this
+  parquet as `DOP_PATH`, and `predict.py` joins its 6 columns onto
+  every cell the **daily inference cron** scores. These are production
+  model inputs, not a candidate experiment.
+- `exp_s_dop_audit`, `exp_u_n400_full_audit`, `exp_v_n200_full_audit`
+  (via the frozen `investigations/` snapshot pin), and
+  `exp_w_rf_dop_v1_n300` (via a frozen `results/run/` inputs dir).
 
 ## Notes on the copied `scripts/`
 
